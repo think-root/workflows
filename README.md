@@ -6,6 +6,7 @@ Shared GitHub Actions workflow of the Think-Root apps.
 
 - The version comes from the commit messages since the last release: `fix:` raises the patch, `feat:` the minor, a breaking change the major number. It can also be set by hand.
 - Without such commits no release is made, and the current code is deployed under the last version.
+- Once the deploy step has started, it runs to the end on the server, even if the run is cancelled or the connection is lost. Its output stays in `~/apps/.<app>.deploy.log`. The next deploy of the same app waits for it.
 - Going back replaces the image, the code and `.env`. It does not undo changes that the new version made in a database.
 
 ## Usage

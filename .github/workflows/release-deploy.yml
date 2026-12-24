@@ -104,7 +104,12 @@ jobs:
       - name: Resolve what to deploy
         id: result
         run: |
-          version=$(git describe --tags --abbrev=0 2>/dev/null || echo dev)
+          version=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo dev)
+          # The value goes into the script that runs on the server, so nothing but a version may pass
+          if ! [[ "$version" =~ ^(dev|v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::The last tag '$version' is not a version like v1.2.3"
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "Deploying $version" >> "$GITHUB_STEP_SUMMARY"
@@ -131,6 +136,24 @@ jobs:
             SHA='${{ needs.release.outputs.sha }}'
             export APP_VERSION='${{ needs.release.outputs.version }}'
             DIR="$HOME/apps/$APP"
+            LOG="$HOME/apps/.$APP.deploy.log"
+
+            # A cancelled run or a lost connection must not stop the script halfway, before
+            # it could return to the previous version. So the output goes to a file, and only
+            # the process that shows the file depends on the connection.
+            trap '' HUP PIPE
+            mkdir -p "$HOME/apps"
+            exec 9> "$HOME/apps/.$APP.deploy.lock"
+            if ! flock -n 9; then
+              echo "Waiting for the previous deploy of $APP to finish"
+              flock -w 900 9 || { echo "The previous deploy is still running"; exit 1; }
+            fi
+            : > "$LOG"
+            tail -n +1 -f "$LOG" 9>&- &
+            viewer=$!
+            exec > "$LOG" 2>&1
+            previous_env=$(mktemp)
+            trap 'rm -f "$previous_env"; sleep 2; kill "$viewer" 2>/dev/null || true' EXIT
 
             # The token of this run, only in the environment: nothing stays on the server
             export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1
@@ -166,8 +189,6 @@ jobs:
 
             previous_sha=$(git rev-parse HEAD)
             previous_image=$(docker inspect -f '{{.Image}}' "$APP" 2>/dev/null || true)
-            previous_env=$(mktemp)
-            trap 'rm -f "$previous_env"' EXIT
             if [ -f .env ]; then cat .env > "$previous_env"; fi
 
             restore_files() {
@@ -179,6 +200,11 @@ jobs:
             cat > .env <<'END_OF_ENV_PROD'
             ${{ secrets.ENV_PROD }}
             END_OF_ENV_PROD
+            if ! grep -q '=' .env; then
+              restore_files
+              echo "The ENV_PROD secret is empty, nothing was changed"
+              exit 1
+            fi
 
             echo "Building $APP $APP_VERSION, the current container keeps running"
             if [ -n "$previous_image" ]; then docker tag "$previous_image" "$APP:previous"; fi
